@@ -6,6 +6,11 @@
 class DLSSFeatureDx11 : public DLSSFeature, public IFeature_Dx11
 {
   private:
+    CustomNgxModule* _custom = nullptr;
+    PFN_D3D11_CreateFeature CreateFeature() const;
+    PFN_D3D11_EvaluateFeature EvaluateFeature() const;
+    PFN_D3D11_ReleaseFeature ReleaseFeature() const;
+
   protected:
   public:
     bool InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Parameter* InParameters) override;
@@ -18,6 +23,6 @@ class DLSSFeatureDx11 : public DLSSFeature, public IFeature_Dx11
 
     bool IsWithDx12() override { return false; }
 
-    DLSSFeatureDx11(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters);
+    DLSSFeatureDx11(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");
     ~DLSSFeatureDx11();
 };

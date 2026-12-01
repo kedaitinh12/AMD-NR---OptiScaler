@@ -8,6 +8,8 @@
 class FFXFeatureVk : public FFXFeature, public IFeature_Vk
 {
   private:
+    CustomFfxModule* _customUpscaler = nullptr;
+
   protected:
     bool InitFFX(const NVSDK_NGX_Parameter* InParameters);
 
@@ -16,7 +18,7 @@ class FFXFeatureVk : public FFXFeature, public IFeature_Vk
     bool EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Parameter* InParameters) override;
 
   public:
-    FFXFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters);
+    FFXFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");
 
     feature_version Version() override { return FFXFeature::Version(); }
     Upscaler GetUpscalerType() const final { return Upscaler::FFX; }
@@ -30,6 +32,11 @@ class FFXFeatureVk : public FFXFeature, public IFeature_Vk
             return;
 
         if (_context != nullptr)
-            FfxApiProxy::VULKAN_DestroyContext()(&_context, NULL);
+        {
+            if (_customUpscaler != nullptr)
+                _customUpscaler->module.DestroyContext(&_context, NULL);
+            else
+                FfxApiProxy::VULKAN_DestroyContext()(&_context, NULL);
+        }
     }
 };

@@ -25,6 +25,8 @@
 #include <proxies/Streamline_Proxy.h>
 
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <misc/CustomProviders.h>
+#include <plugins/PluginApi.h>
 
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
@@ -849,7 +851,16 @@ void MenuCommon::RenderUpscalerCombo(const API api, Upscaler currentUpscaler, co
     if (targetBackend == Upscaler::Reset)
         targetBackend = currentUpscaler;
 
+    const auto currentCustom = CustomProviders::Selected(api, currentUpscaler);
     std::string selectedName = displayName(targetBackend);
+    if (auto custom = CustomProviders::Selected(api, targetBackend); !custom.empty())
+    {
+        selectedName = custom;
+        if (targetBackend == Upscaler::FFX_on12 || targetBackend == Upscaler::DLSS_on12)
+            selectedName += " (Dx12)";
+        if (tagNeural && UpscalerReachesNeuralPass(targetBackend))
+            selectedName += " - Neural";
+    }
 
     if (DlssNr::NeuralUi::BeginCombo("##UpscalerCombo", selectedName.c_str()))
     {
@@ -868,12 +879,65 @@ void MenuCommon::RenderUpscalerCombo(const API api, Upscaler currentUpscaler, co
             if (opt == Upscaler::XeSS && api == API::DX11 && primaryGpu.vendorId != VendorId::Intel)
                 continue;
 
-            bool isSelected = (currentUpscaler == opt);
+            bool isSelected = (currentUpscaler == opt && currentCustom.empty());
             if (ImGui::Selectable(displayName(opt).c_str(), isSelected))
             {
                 State::Instance().newBackend = opt;
+                if (auto& customSetting = CustomProviders::NameSetting(api); !customSetting.value_or("").empty())
+                {
+                    const bool typeUnchanged = CustomProviders::Runs(customSetting.value_or(""), api, opt);
+                    customSetting.reset();
+                    if (typeUnchanged)
+                        MARK_ALL_BACKENDS_CHANGED();
+                }
             }
         }
+
+        // Custom upscalers from custom/<name>/<kind> or ASI plugins (RegisterProvider)
+        std::vector<std::string> customNames;
+        for (auto kind : { CustomProviders::Kind::Ffx, CustomProviders::Kind::FfxVk, CustomProviders::Kind::Dlss })
+        {
+            for (auto& name : CustomProviders::List(kind))
+            {
+                if (!CustomProviders::Contains(customNames, name))
+                    customNames.push_back(name);
+            }
+        }
+
+        bool drewCustomSep = false;
+        for (auto& name : customNames)
+        {
+            for (auto opt : CustomProviders::Upscalers(name, api))
+            {
+                if (!drewCustomSep)
+                {
+                    ImGui::Separator();
+                    drewCustomSep = true;
+                }
+
+                std::string label = name;
+                if (opt == Upscaler::FFX_on12 || opt == Upscaler::DLSS_on12)
+                    label += " (Dx12)";
+                if (tagNeural && UpscalerReachesNeuralPass(opt))
+                    label += " - Neural";
+                label += StrFmt("##custom_%d_%s", (int) opt, name.c_str());
+
+                const bool isSelected =
+                    currentUpscaler == opt && _stricmp(currentCustom.c_str(), name.c_str()) == 0;
+
+                if (ImGui::Selectable(label.c_str(), isSelected))
+                {
+                    State::Instance().newBackend = opt;
+                    auto& customSetting = CustomProviders::NameSetting(api);
+                    if (!isSelected && _stricmp(customSetting.value_or("").c_str(), name.c_str()) != 0)
+                    {
+                        customSetting = name;
+                        MARK_ALL_BACKENDS_CHANGED();
+                    }
+                }
+            }
+        }
+
         ImGui::EndCombo();
     }
     // (AMDNR 0.3.4, the approved other-tabs mock) The row's label, where ImGui puts a combo's label; drawn as text so
@@ -3034,6 +3098,11 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             {
                 fgText = formatFg("Combo", Nvngx_FG::getMaxFakeFramesCount());
             }
+            else if (activeNvngxFg == FGNvngxReplacement::Custom)
+            {
+                fgText = formatFg(state.activeFgNvngxCustom.empty() ? "Custom" : state.activeFgNvngxCustom.c_str(),
+                                  Nvngx_FG::getMaxFakeFramesCount());
+            }
             else if (state.activeFgOutput == FGOutput::DLSSG && fg)
             {
                 fgText = formatFg("DLSSG", fg->GetMaxInterpolationCount());
@@ -3948,19 +4017,41 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
         {
             SectionHeader("FFX Settings");
 
-            if (_ffxUpscalerIndex < 0)
-                _ffxUpscalerIndex = config->FfxUpscalerIndex.value_or_default();
-
-            if (currentBackend == Upscaler::FFX ||
-                currentBackend == Upscaler::FFX_on12 && state.ffxUpscalerVersionNames.size() > 0)
+            const auto activeCustomFfx = CustomProviders::Selected(state.api, currentBackend);
+            CustomFfxModule* customFfxMod = nullptr;
+            if (!activeCustomFfx.empty())
             {
-                auto currentName = StrFmt("FSR %s", state.ffxUpscalerVersionNames[_ffxUpscalerIndex]);
+                customFfxMod = (state.api == API::Vulkan && currentBackend == Upscaler::FFX)
+                                   ? FfxApiProxy::FindCustomUpscalerVk(activeCustomFfx)
+                                   : FfxApiProxy::FindCustomUpscalerDx12(activeCustomFfx);
+            }
+
+            auto& ffxVerNames =
+                customFfxMod != nullptr ? customFfxMod->versions.names : state.ffxUpscalerVersionNames;
+            auto& ffxVerIds =
+                customFfxMod != nullptr ? customFfxMod->versions.ids : state.ffxUpscalerVersionIds;
+            auto& ffxIndexOpt = config->FfxUpscalerIndexFor(activeCustomFfx);
+
+            static std::string lastFfxCustomName;
+            if (_ffxUpscalerIndex < 0 || lastFfxCustomName != activeCustomFfx)
+            {
+                lastFfxCustomName = activeCustomFfx;
+                _ffxUpscalerIndex = ffxIndexOpt.value_or_default();
+            }
+
+            if ((currentBackend == Upscaler::FFX || currentBackend == Upscaler::FFX_on12) &&
+                !ffxVerNames.empty())
+            {
+                if (_ffxUpscalerIndex < 0 || _ffxUpscalerIndex >= (int) ffxVerNames.size())
+                    _ffxUpscalerIndex = 0;
+
+                auto currentName = StrFmt("FSR %s", ffxVerNames[_ffxUpscalerIndex]);
                 if (DlssNr::NeuralUi::BeginCombo("FFX Upscaler", currentName.c_str()))
                 {
-                    for (int n = 0; n < state.ffxUpscalerVersionIds.size(); n++)
+                    for (int n = 0; n < (int) ffxVerIds.size(); n++)
                     {
-                        auto name = StrFmt("FSR %s##%d", state.ffxUpscalerVersionNames[n], n);
-                        if (ImGui::Selectable(name.c_str(), config->FfxUpscalerIndex.value_or_default() == n))
+                        auto name = StrFmt("FSR %s##%d", ffxVerNames[n], n);
+                        if (ImGui::Selectable(name.c_str(), ffxIndexOpt.value_or_default() == n))
                             _ffxUpscalerIndex = n;
                     }
 
@@ -3972,9 +4063,9 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
                 ImGui::SameLine(0.0f, 6.0f);
 
                 if (DlssNr::NeuralUi::Button("Change Upscaler") &&
-                    _ffxUpscalerIndex != config->FfxUpscalerIndex.value_or_default())
+                    _ffxUpscalerIndex != ffxIndexOpt.value_or_default())
                 {
-                    config->FfxUpscalerIndex = _ffxUpscalerIndex;
+                    ffxIndexOpt = _ffxUpscalerIndex;
                     state.newBackend = currentBackend;
                     MARK_ALL_BACKENDS_CHANGED();
                 }
@@ -4534,6 +4625,15 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
     // clang-format on
 
+    // Custom DLSSG providers from custom/<name>/dlssg or ASI plugins
+    const auto customFgs = CustomProviders::List(CustomProviders::Kind::Dlssg);
+    auto constexpr fgNvngxCustomIndex = (uint32_t) FGNvngxReplacement::Custom;
+    for (uint32_t i = 0; i < customFgs.size(); i++)
+    {
+        nvngxOptions.push_back({ (FGNvngxReplacement) (fgNvngxCustomIndex + i), customFgs[i],
+                                 StrFmt("Custom DLSSG from custom\%s\dlssg", customFgs[i].c_str()) });
+    }
+
     bool replaceFgOutputWithNvngx = false;
     bool showNvngxFgDowndown = false;
 
@@ -4581,6 +4681,40 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     if (!config->FGNvngxReplacement.has_value())
         config->FGNvngxReplacement = config->FGNvngxReplacement.value_or_default(); // need to have a value before combo
 
+    auto isActiveCustomFg = [&config, &state](const std::string& name)
+    {
+        return config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::Custom &&
+               _stricmp(state.fgNvngxCustom.c_str(), name.c_str()) == 0;
+    };
+
+    auto nvngxCombo = [&](const char* label)
+    {
+        auto current = config->FGNvngxReplacement.value_or_default();
+        if (current == FGNvngxReplacement::Custom)
+        {
+            auto it = std::ranges::find_if(customFgs, isActiveCustomFg);
+            if (it != customFgs.end())
+                current = (FGNvngxReplacement) (fgNvngxCustomIndex + (uint32_t) (it - customFgs.begin()));
+        }
+
+        auto selected = current;
+        PopulateCombo(label, selected, nvngxOptions);
+
+        if (selected == current)
+            return;
+
+        if ((uint32_t) selected >= fgNvngxCustomIndex)
+        {
+            state.fgNvngxCustom = customFgs[(uint32_t) selected - fgNvngxCustomIndex];
+            config->FGNvngxReplacement = FGNvngxReplacement::Custom;
+        }
+        else
+        {
+            state.fgNvngxCustom.clear();
+            config->FGNvngxReplacement = selected;
+        }
+    };
+
     if (state.activeFgInput != FGInput::ForceXeLL)
     {
         // (AMDNR 0.3.4, the approved other-tabs mock) The tab opens with FG Input and FG Output, one per row and no
@@ -4591,8 +4725,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
         if (replaceFgOutputWithNvngx)
         {
-            // Disable None?
-            PopulateCombo("FG Nvngx", config->FGNvngxReplacement, nvngxOptions);
+            nvngxCombo("FG Nvngx");
             ShowTooltip("What backend to use instead of the real DLSSG");
         }
         else
@@ -4611,8 +4744,31 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         // Should be on a new line
         if (showNvngxFgDowndown)
         {
-            PopulateCombo("FG Nvngx Replacement", config->FGNvngxReplacement, nvngxOptions);
+            nvngxCombo("FG Nvngx Replacement");
             ShowTooltip("What backend to use instead of the real DLSSG");
+        }
+
+        // Custom FFX FG providers (custom/<name>/ffx_fg or plugins)
+        const auto customFsrFgs = CustomProviders::List(
+            state.swapchainApi == API::Vulkan ? CustomProviders::Kind::FfxFgVk : CustomProviders::Kind::FfxFg);
+        if (config->FGOutput == FGOutput::FSRFG && !customFsrFgs.empty())
+        {
+            auto provider = config->FSRFGProvider.value_or("");
+            if (DlssNr::NeuralUi::BeginCombo("FSR FG Provider", provider.empty() ? "Default" : provider.c_str()))
+            {
+                if (ImGui::Selectable("Default", provider.empty()))
+                    config->FSRFGProvider.reset();
+
+                for (auto& name : customFsrFgs)
+                {
+                    if (ImGui::Selectable(name.c_str(), _stricmp(provider.c_str(), name.c_str()) == 0))
+                        config->FSRFGProvider = name;
+                }
+
+                ImGui::EndCombo();
+            }
+            ShowTooltip("FFX frame generation and swapchain used by FSR FG\n"
+                        "Custom ones are from custom\\<name>\\ffx_fg(_vk) or plugins");
         }
 
         // XeFG ceiling ([XeFG] MaxInterpolatedFrames). The unlock reads it once, when the
@@ -4699,12 +4855,22 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
             else if (FfxApiProxy::IsFGReady(false))
                 config->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::FFX);
+
+            else if (!customFgs.empty())
+            {
+                state.fgNvngxCustom = customFgs[0];
+                config->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::Custom);
+            }
         }
 
-        const bool nvngxFgChanged = (replaceFgOutputWithNvngx || showNvngxFgDowndown) &&
-                                    state.activeFgNvngx != config->FGNvngxReplacement.value_or_default();
-        state.fgSettingsChanged = state.activeFgOutput != config->FGOutput.value_or_default() ||
-                                  state.activeFgInput != config->FGInput.value_or_default() || nvngxFgChanged;
+        const bool nvngxFgChanged =
+            (replaceFgOutputWithNvngx || showNvngxFgDowndown) &&
+            (state.activeFgNvngx != config->FGNvngxReplacement.value_or_default() ||
+             (state.activeFgNvngx == FGNvngxReplacement::Custom && !isActiveCustomFg(state.activeFgNvngxCustom)));
+        state.fgSettingsChanged =
+            state.activeFgOutput != config->FGOutput.value_or_default() ||
+            state.activeFgInput != config->FGInput.value_or_default() || nvngxFgChanged ||
+            _stricmp(state.activeFsrFgProvider.c_str(), config->FSRFGProvider.value_or("").c_str()) != 0;
 
         if (state.fgSettingsChanged)
         {
@@ -5933,6 +6099,12 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
 
             if (!state.artursFgFileAvailable)
                 RenderEnablerMissing();
+        }
+        else if (activeNvngxFg == FGNvngxReplacement::Custom)
+        {
+            auto title = StrFmt("Frame Generation (%s)",
+                                state.activeFgNvngxCustom.empty() ? "Custom" : state.activeFgNvngxCustom.c_str());
+            SeparatorWithHelpMarker(title.c_str(), "Custom nvngx_dlssg replacement");
         }
 
         if (state.activeFgInput == FGInput::NvngxFG)
@@ -8398,11 +8570,44 @@ void MenuCommon::RenderMainMenuTable(RenderMenuContext& ctx)
         ImGui::EndTabItem();
     }
 
+    // --- Custom Plugin Tabs (registered via plugin_sdk / OptiPluginApi::RegisterTab) ---
+    const auto pluginTabs = PluginApi::GetTabs();
+    for (size_t i = 0; i < pluginTabs.size(); i++)
+    {
+        const auto& tab = pluginTabs[i];
+        const std::string tabLabel = StrFmt("%s##plugin_tab_%zu", tab.name.c_str(), i);
+        const bool wasSelected = tabBar->SelectedTabId == ImGui::GetID(tabLabel.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, ThemeColor(wasSelected ? MenuColor::White : MenuColor::Dim));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, ImFloor(2.0f * px)));
+        const bool open = ImGui::BeginTabItem(tabLabel.c_str());
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+
+        if (!tab.description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ShowTooltip(tab.description.c_str());
+
+        if (open)
+        {
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            const float ulY = mx.y - ImFloor(2.0f * px);
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(mn.x, ulY),
+                                                      ImVec2(mx.x, ulY + ImMax(1.0f, ImFloor(2.0f * px))),
+                                                      ThemeColorU32(MenuColor::CheckOn));
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, ruleY + ImFloor(12.0f * px)));
+            PluginApi::DrawTab(i, ctx.menuResScale, toneMapColor);
+            ImGui::EndTabItem();
+        }
+    }
+
     // The request has been handed to its tab (a SetSelected flag acts on the bar's next frame).
     if (requestedTab >= 0 && pendingMenuTab == requestedTab)
         pendingMenuTab = -1;
 
     ImGui::EndTabBar();
+
+    if (ctx.currentFeature != nullptr && PluginApi::TakeReInitRequest())
+        ReInitUpscaler();
 }
 
 void MenuCommon::RenderMainMenuGraphs(RenderMenuContext& ctx)

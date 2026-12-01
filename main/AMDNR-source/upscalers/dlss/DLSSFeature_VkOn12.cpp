@@ -13,9 +13,9 @@
 // It was once blamed for the posterised picture on the D3D11 bridge. That was a misattribution -- on
 // the NGX input paths the flag is inert either way, because nothing sets the FSR.upscaleSize keys it
 // gates. The real cause was a closed command list handed to CreateFeature, fixed in the bridge base.
-DLSSFeatureVkOn12::DLSSFeatureVkOn12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters)
+DLSSFeatureVkOn12::DLSSFeatureVkOn12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler)
     : IFeature_VkwDx12(InHandleId, InParameters), IFeature_Vk(InHandleId, InParameters),
       IFeature(InHandleId, InParameters)
 {
-    dx12Feature = std::make_unique<DLSSFeatureDx12>(InHandleId, InParameters);
+    dx12Feature = std::make_unique<DLSSFeatureDx12>(InHandleId, InParameters, customUpscaler);
 }

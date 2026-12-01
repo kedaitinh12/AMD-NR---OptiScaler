@@ -17,42 +17,57 @@ double FFXFeature::GetDeltaTime()
     return deltaTime;
 }
 
-void FFXFeature::QueryVersionsDx12(ID3D12Device* device)
+bool FFXFeature::QueryVersionsDx12(ID3D12Device* device, CustomFfxModule* custom)
 {
-    // Get number of versions for allocation
     ffxQueryDescGetVersions versionQuery {};
     versionQuery.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
     versionQuery.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     versionQuery.device = device;
     uint64_t versionCount = 0;
     versionQuery.outputCount = &versionCount;
-    FfxApiProxy::D3D12_Query(nullptr, &versionQuery.header);
 
-    // Fill version ids and names arrays
-    State::Instance().ffxUpscalerVersionIds.resize(versionCount);
-    State::Instance().ffxUpscalerVersionNames.resize(versionCount);
-    versionQuery.versionIds = State::Instance().ffxUpscalerVersionIds.data();
-    versionQuery.versionNames = State::Instance().ffxUpscalerVersionNames.data();
-    FfxApiProxy::D3D12_Query(nullptr, &versionQuery.header);
+    auto query = [&]
+    {
+        return custom != nullptr ? custom->module.Query(nullptr, &versionQuery.header)
+                                 : FfxApiProxy::D3D12_Query(nullptr, &versionQuery.header);
+    };
+
+    if (query() != FFX_API_RETURN_OK)
+        return false;
+
+    auto& ids = custom != nullptr ? custom->versions.ids : State::Instance().ffxUpscalerVersionIds;
+    auto& names = custom != nullptr ? custom->versions.names : State::Instance().ffxUpscalerVersionNames;
+    ids.resize(versionCount);
+    names.resize(versionCount);
+    versionQuery.versionIds = ids.data();
+    versionQuery.versionNames = names.data();
+    return query() == FFX_API_RETURN_OK;
 }
 
-void FFXFeature::QueryVersionsVulkan()
+bool FFXFeature::QueryVersionsVulkan(CustomFfxModule* custom)
 {
-    // Get number of versions for allocation
     ffxQueryDescGetVersions versionQuery {};
     versionQuery.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
     versionQuery.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-    // versionQuery.device = Device; // only for DirectX 12 applications
     uint64_t versionCount = 0;
     versionQuery.outputCount = &versionCount;
-    FfxApiProxy::VULKAN_Query()(nullptr, &versionQuery.header);
 
-    // Fill version ids and names arrays
-    State::Instance().ffxUpscalerVersionIds.resize(versionCount);
-    State::Instance().ffxUpscalerVersionNames.resize(versionCount);
-    versionQuery.versionIds = State::Instance().ffxUpscalerVersionIds.data();
-    versionQuery.versionNames = State::Instance().ffxUpscalerVersionNames.data();
-    FfxApiProxy::VULKAN_Query()(nullptr, &versionQuery.header);
+    auto query = [&]
+    {
+        return custom != nullptr ? custom->module.Query(nullptr, &versionQuery.header)
+                                 : FfxApiProxy::VULKAN_Query()(nullptr, &versionQuery.header);
+    };
+
+    if (query() != FFX_API_RETURN_OK)
+        return false;
+
+    auto& ids = custom != nullptr ? custom->versions.ids : State::Instance().ffxUpscalerVersionIds;
+    auto& names = custom != nullptr ? custom->versions.names : State::Instance().ffxUpscalerVersionNames;
+    ids.resize(versionCount);
+    names.resize(versionCount);
+    versionQuery.versionIds = ids.data();
+    versionQuery.versionNames = names.data();
+    return query() == FFX_API_RETURN_OK;
 }
 
 void FFXFeature::InitFlags()

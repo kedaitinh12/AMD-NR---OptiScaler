@@ -1,0 +1,121 @@
+name: Build AMD-NR OptiScaler
+
+on:
+  # push / pull_request tạm tắt: repo chưa có external/ và các thư mục nền OptiScaler,
+  # nên build tự động sẽ luôn đỏ. Bật lại khi đã đủ nguồn.
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: 'Build configuration'
+        required: false
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - ReleaseDebug
+          - Debug
+
+concurrency:
+  group: build-amdnr-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build x64 (${{ inputs.configuration || 'Release' }})
+    runs-on: windows-latest
+
+    env:
+      BUILD_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+      BUILD_PLATFORM: x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Locate solution and detect MSVC toolset
+        id: env_detect
+        shell: powershell
+        run: |
+          if (Test-Path "OptiScaler.sln") {
+            $slnDir = "."
+          } elseif (Test-Path "main\AMDNR-source\OptiScaler.sln") {
+            $slnDir = "main\AMDNR-source"
+          } else {
+            Write-Error "OptiScaler.sln not found at repo root or main\AMDNR-source"
+            exit 1
+          }
+
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vsWhere -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $vctoolsDir = Join-Path $vsPath "MSBuild\Microsoft\VC"
+
+          # Prefer v145 if installed on the runner, otherwise fall back to v143 (VS 2022)
+          if (Test-Path (Join-Path $vctoolsDir "v180\Platforms\x64\PlatformToolsets\v145")) {
+            $toolset = "v145"
+          } else {
+            $toolset = "v143"
+          }
+
+          $shortSha = (git rev-parse --short HEAD 2>$null)
+          if (-not $shortSha) { $shortSha = "unknown" }
+          $dateStamp = Get-Date -Format "yyyyMMdd"
+
+          "sln_dir=$slnDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "toolset=$toolset" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "artifact_name=AMDNR-OptiScaler-${env:BUILD_CONFIGURATION}-${dateStamp}-${shortSha}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Write-Host "Solution directory: $slnDir"
+          Write-Host "PlatformToolset:    $toolset"
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build OptiScaler.sln
+        working-directory: ${{ steps.env_detect.outputs.sln_dir }}
+        shell: powershell
+        run: |
+          msbuild OptiScaler.sln `
+            /t:Build `
+            /p:Configuration=${{ env.BUILD_CONFIGURATION }} `
+            /p:Platform=${{ env.BUILD_PLATFORM }} `
+            /p:PlatformToolset=${{ steps.env_detect.outputs.toolset }} `
+            /m `
+            /verbosity:minimal
+
+      - name: Stage build output
+        working-directory: ${{ steps.env_detect.outputs.sln_dir }}
+        shell: powershell
+        run: |
+          $stageDir = Join-Path $env:RUNNER_TEMP "amdnr_dist"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          $pkgDir = "x64\${{ env.BUILD_CONFIGURATION }}\a"
+          $rawDir = "x64\${{ env.BUILD_CONFIGURATION }}"
+
+          if (Test-Path (Join-Path $pkgDir "OptiScaler.dll")) {
+            Copy-Item -Path "$pkgDir\*" -Destination $stageDir -Recurse -Force
+          } elseif (Test-Path (Join-Path $rawDir "OptiScaler.dll")) {
+            Copy-Item -Path (Join-Path $rawDir "OptiScaler.dll") -Destination $stageDir -Force
+            if (Test-Path (Join-Path $rawDir "OptiScaler.pdb")) {
+              Copy-Item -Path (Join-Path $rawDir "OptiScaler.pdb") -Destination $stageDir -Force
+            }
+          } else {
+            Write-Error "OptiScaler.dll not found under $pkgDir or $rawDir"
+            exit 1
+          }
+
+          Get-ChildItem -Path $stageDir -Recurse
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.env_detect.outputs.artifact_name }}
+          path: ${{ runner.temp }}\amdnr_dist
+          compression-level: 9
+          if-no-files-found: error

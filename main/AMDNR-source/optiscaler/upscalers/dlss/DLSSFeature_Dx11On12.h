@@ -17,5 +17,5 @@ class DLSSFeatureDx11on12 : public IFeature_Dx11wDx12
   public:
     Upscaler GetUpscalerType() const final { return Upscaler::DLSS_on12; }
 
-    DLSSFeatureDx11on12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters);
+    DLSSFeatureDx11on12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");
 };
