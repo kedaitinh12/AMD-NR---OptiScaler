@@ -295,10 +295,10 @@ feature_version FSRFG_Dx12::Version()
 
     if (_fgContext == nullptr && _version.major == 0)
     {
-        if (!FfxApiProxy::IsFGReady())
+        if (!FfxApiProxy::IsFsrFgReady())
             FfxApiProxy::InitFfxDx12();
 
-        if (FfxApiProxy::IsFGReady())
+        if (FfxApiProxy::IsFsrFgReady())
             _version = FfxApiProxy::VersionDx12_FG();
     }
 
@@ -1281,11 +1281,11 @@ void FSRFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 
     _constants = fgConstants;
 
-    if (!FfxApiProxy::IsFGReady())
+    if (!FfxApiProxy::IsFsrFgReady())
         FfxApiProxy::InitFfxDx12();
 
     // If needed hooks are missing or XeFG proxy is not inited or FG swapchain is not created
-    if (!FfxApiProxy::IsFGReady() || State::Instance().currentFGSwapchain == nullptr)
+    if (!FfxApiProxy::IsFsrFgReady() || State::Instance().currentFGSwapchain == nullptr)
         return;
 
     if (State::Instance().isShuttingDown)

@@ -1,12 +1,28 @@
 #include <pch.h>
 #include "DLSSFeature_Dx11.h"
+#include <imgui/ImGuiNotify.hpp>
 #include <Config.h>
 
 #include <dxgi.h>
 
+PFN_D3D11_CreateFeature DLSSFeatureDx11::CreateFeature() const
+{
+    return _custom != nullptr ? _custom->module.D3D11_CreateFeature : CreateFeature();
+}
+
+PFN_D3D11_EvaluateFeature DLSSFeatureDx11::EvaluateFeature() const
+{
+    return _custom != nullptr ? _custom->module.D3D11_EvaluateFeature : EvaluateFeature();
+}
+
+PFN_D3D11_ReleaseFeature DLSSFeatureDx11::ReleaseFeature() const
+{
+    return _custom != nullptr ? _custom->module.D3D11_ReleaseFeature : ReleaseFeature();
+}
+
 bool DLSSFeatureDx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Parameter* InParameters)
 {
-    if (NVNGXProxy::NVNGXModule() == nullptr)
+    if (_custom == nullptr && NVNGXProxy::NVNGXModule() == nullptr)
     {
         LOG_ERROR("nvngx.dll not loaded!");
 
@@ -21,7 +37,7 @@ bool DLSSFeatureDx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Par
     {
         if (!_dlssInitedDx11)
         {
-            _dlssInitedDx11 = NVNGXProxy::InitDx11(Device);
+            _dlssInitedDx11 = _custom != nullptr ? NVNGXProxy::InitCustomDx11(*_custom, Device) : NVNGXProxy::InitDx11(Device);
 
             if (!_dlssInitedDx11)
                 return false;
@@ -30,8 +46,8 @@ bool DLSSFeatureDx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Par
                 (NVNGXProxy::D3D11_Init_ProjectID() != nullptr || NVNGXProxy::D3D11_Init_Ext() != nullptr) &&
                 (NVNGXProxy::D3D11_Shutdown() != nullptr || NVNGXProxy::D3D11_Shutdown1() != nullptr) &&
                 (NVNGXProxy::D3D11_GetParameters() != nullptr || NVNGXProxy::D3D11_AllocateParameters() != nullptr) &&
-                NVNGXProxy::D3D11_DestroyParameters() != nullptr && NVNGXProxy::D3D11_CreateFeature() != nullptr &&
-                NVNGXProxy::D3D11_ReleaseFeature() != nullptr && NVNGXProxy::D3D11_EvaluateFeature() != nullptr;
+                NVNGXProxy::D3D11_DestroyParameters() != nullptr && CreateFeature() != nullptr &&
+                ReleaseFeature() != nullptr && EvaluateFeature() != nullptr;
 
             // delay between init and create feature
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -39,12 +55,12 @@ bool DLSSFeatureDx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Par
 
         LOG_INFO("Creating DLSS feature");
 
-        if (NVNGXProxy::D3D11_CreateFeature() != nullptr)
+        if (CreateFeature() != nullptr)
         {
             ProcessInitParams(InParameters);
 
             _p_dlssHandle = &_dlssHandle;
-            nvResult = NVNGXProxy::D3D11_CreateFeature()(InContext, NVSDK_NGX_Feature_SuperSampling, InParameters,
+            nvResult = CreateFeature()(InContext, NVSDK_NGX_Feature_SuperSampling, InParameters,
                                                          &_p_dlssHandle);
 
             if (nvResult != NVSDK_NGX_Result_Success)
@@ -80,11 +96,11 @@ bool DLSSFeatureDx11::EvaluateInternal(ID3D11DeviceContext* InDeviceContext, NVS
 
     NVSDK_NGX_Result nvResult;
 
-    if (NVNGXProxy::D3D11_EvaluateFeature() != nullptr)
+    if (EvaluateFeature() != nullptr)
     {
         ProcessEvaluateParams(InParameters);
 
-        nvResult = NVNGXProxy::D3D11_EvaluateFeature()(InDeviceContext, _p_dlssHandle, InParameters, NULL);
+        nvResult = EvaluateFeature()(InDeviceContext, _p_dlssHandle, InParameters, NULL);
 
         if (nvResult != NVSDK_NGX_Result_Success)
         {
@@ -103,9 +119,22 @@ bool DLSSFeatureDx11::EvaluateInternal(ID3D11DeviceContext* InDeviceContext, NVS
     return true;
 }
 
-DLSSFeatureDx11::DLSSFeatureDx11(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters)
+DLSSFeatureDx11::DLSSFeatureDx11(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters,
+                                 const std::string& customUpscaler)
     : IFeature(InHandleId, InParameters), IFeature_Dx11(InHandleId, InParameters), DLSSFeature(InHandleId, InParameters)
 {
+    if (!customUpscaler.empty())
+    {
+        _custom = NVNGXProxy::LoadCustom(customUpscaler, API::DX11);
+        _moduleLoaded = _custom != nullptr;
+
+        if (!_moduleLoaded)
+            ImGui::InsertNotification(
+                { ImGuiToastType::Error, 10000, "Can't load custom upscaler %s", customUpscaler.c_str() });
+
+        return;
+    }
+
     if (NVNGXProxy::NVNGXModule() == nullptr)
     {
         LOG_INFO("nvngx.dll not loaded, now loading");
@@ -120,6 +149,6 @@ DLSSFeatureDx11::~DLSSFeatureDx11()
     if (State::Instance().isShuttingDown)
         return;
 
-    if (NVNGXProxy::D3D11_ReleaseFeature() != nullptr && _p_dlssHandle != nullptr)
-        NVNGXProxy::D3D11_ReleaseFeature()(_p_dlssHandle);
+    if (ReleaseFeature() != nullptr && _p_dlssHandle != nullptr)
+        ReleaseFeature()(_p_dlssHandle);
 }

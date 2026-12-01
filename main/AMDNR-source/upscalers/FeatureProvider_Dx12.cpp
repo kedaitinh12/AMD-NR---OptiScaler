@@ -16,6 +16,7 @@
 #include "upscalers/xess/XeSSFeature_Dx12.h"
 #include "FeatureProvider_Dx11.h"
 #include <misc/IdentifyGpu.h>
+#include <misc/CustomProviders.h>
 
 bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NGX_Parameter* parameters,
                                       std::unique_ptr<IFeature_Dx12>* feature, bool persistChoice)
@@ -23,6 +24,7 @@ bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
     State& state = State::Instance();
     Config& cfg = *Config::Instance();
     auto primaryGpu = IdentifyGpu::getPrimaryGpu();
+    const auto custom = CustomProviders::Selected(API::DX12, upscaler);
     ScopedSkipHeapCapture skipHeapCapture {};
 
     switch (upscaler)
@@ -40,13 +42,13 @@ bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
         break;
 
     case Upscaler::FFX:
-        *feature = std::make_unique<FFXFeatureDx12>(handleId, parameters);
+        *feature = std::make_unique<FFXFeatureDx12>(handleId, parameters, custom);
         break;
 
     case Upscaler::DLSS:
-        if (primaryGpu.dlssCapable && state.NVNGX_DLSS_Path.has_value())
+        if (!custom.empty() || (primaryGpu.dlssCapable && state.NVNGX_DLSS_Path.has_value()))
         {
-            *feature = std::make_unique<DLSSFeatureDx12>(handleId, parameters);
+            *feature = std::make_unique<DLSSFeatureDx12>(handleId, parameters, custom);
             break;
         }
         else
@@ -123,6 +125,10 @@ bool FeatureProvider_Dx12::GetFeature(Upscaler upscaler, UINT handleId, NVSDK_NG
         upscaler = Upscaler::FSR21;
         loaded = true; // Assuming the fallback always loads successfully
     }
+    else if (!custom.empty())
+    {
+        (*feature)->SetCustomName(custom);
+    }
 
     // DLSSD is stored in the config as DLSS
     if (upscaler == Upscaler::DLSSD)
@@ -146,7 +152,7 @@ bool FeatureProvider_Dx12::ChangeFeature(Upscaler upscaler, ID3D12Device* device
     if (!state.changeBackend[handleId])
         return false;
 
-    const bool dlssOnNonCapable = !IdentifyGpu::getPrimaryGpu().dlssCapable && state.newBackend == Upscaler::DLSS;
+    const bool dlssOnNonCapable = !IdentifyGpu::getPrimaryGpu().dlssCapable && state.newBackend == Upscaler::DLSS && CustomProviders::Selected(API::DX12, state.newBackend).empty();
     // A Ray Reconstruction handle rebuilds itself with Reset (FSR-RR recreation, output size) and keeps
     // its own backend: cfg.Dx12Upscaler is the Super Resolution choice and no longer tracks it (0.3.3.2).
     if (state.newBackend == Upscaler::Reset && contextData->rayReconstruction && contextData->feature != nullptr)

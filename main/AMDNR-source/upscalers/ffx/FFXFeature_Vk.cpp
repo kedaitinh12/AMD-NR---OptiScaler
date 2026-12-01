@@ -3,6 +3,7 @@
 #include <Util.h>
 #include <proxies/FfxApi_Proxy.h>
 #include "FFXFeature_Vk.h"
+#include <imgui/ImGuiNotify.hpp>
 #include "nvsdk_ngx_vk.h"
 #include "MathUtils.h"
 
@@ -120,15 +121,30 @@ static inline FfxApiResourceDescription ffxApiGetImageResourceDescriptionVKLocal
     return resourceDescription;
 }
 
-FFXFeatureVk::FFXFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters)
+FFXFeatureVk::FFXFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters,
+                           const std::string& customUpscaler)
     : FFXFeature(InHandleId, InParameters), IFeature_Vk(InHandleId, InParameters), IFeature(InHandleId, InParameters)
 {
-    _moduleLoaded = FfxApiProxy::InitFfxVk();
+    if (!customUpscaler.empty())
+    {
+        _customUpscaler = FfxApiProxy::LoadCustomUpscalerVk(customUpscaler);
+        _moduleLoaded = _customUpscaler != nullptr;
 
-    if (_moduleLoaded)
-        LOG_INFO("amd_fidelityfx_vk.dll methods loaded!");
+        if (_moduleLoaded)
+            LOG_INFO("Custom FFX Vulkan upscaler {} methods loaded!", customUpscaler);
+        else
+            ImGui::InsertNotification(
+                { ImGuiToastType::Error, 10000, "Can't load custom upscaler %s", customUpscaler.c_str() });
+    }
     else
-        LOG_ERROR("Can't load amd_fidelityfx_vk.dll methods!");
+    {
+        _moduleLoaded = FfxApiProxy::InitFfxVk();
+
+        if (_moduleLoaded)
+            LOG_INFO("amd_fidelityfx_vk.dll methods loaded!");
+        else
+            LOG_ERROR("Can't load amd_fidelityfx_vk.dll methods!");
+    }
 }
 
 bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
@@ -150,7 +166,16 @@ bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 
-        QueryVersionsVulkan();
+        auto& versionIds =
+            _customUpscaler != nullptr ? _customUpscaler->versions.ids : State::Instance().ffxUpscalerVersionIds;
+        auto& versionNames =
+            _customUpscaler != nullptr ? _customUpscaler->versions.names : State::Instance().ffxUpscalerVersionNames;
+
+        if (!QueryVersionsVulkan(_customUpscaler) || versionIds.empty())
+        {
+            LOG_ERROR("FFX Vulkan QueryVersions failed or returned no versions");
+            return false;
+        }
 
         InitFlags();
 
@@ -166,17 +191,21 @@ bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
 
         _contextDesc.header.pNext = &backendDesc.header;
 
-        if (Config::Instance()->FfxUpscalerIndex.value_or_default() < 0 ||
-            Config::Instance()->FfxUpscalerIndex.value_or_default() >= State::Instance().ffxUpscalerVersionIds.size())
-            Config::Instance()->FfxUpscalerIndex.set_volatile_value(0);
+        auto& upscalerIndex =
+            Config::Instance()->FfxUpscalerIndexFor(_customUpscaler != nullptr ? _customUpscaler->name : "");
+
+        if (upscalerIndex.value_or_default() < 0 || upscalerIndex.value_or_default() >= versionIds.size())
+            upscalerIndex.set_volatile_value(0);
 
         ffxOverrideVersion ov = { 0 };
         ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-        ov.versionId = State::Instance().ffxUpscalerVersionIds[Config::Instance()->FfxUpscalerIndex.value_or_default()];
+        ov.versionId = versionIds[upscalerIndex.value_or_default()];
         backendDesc.header.pNext = &ov.header;
 
         LOG_DEBUG("_createContext!");
-        auto ret = FfxApiProxy::VULKAN_CreateContext()(&_context, &_contextDesc.header, NULL);
+        auto ret = _customUpscaler != nullptr
+                       ? _customUpscaler->module.CreateContext(&_context, &_contextDesc.header, NULL)
+                       : FfxApiProxy::VULKAN_CreateContext()(&_context, &_contextDesc.header, NULL);
 
         if (ret != FFX_API_RETURN_OK)
         {
@@ -185,7 +214,11 @@ bool FFXFeatureVk::InitFFX(const NVSDK_NGX_Parameter* InParameters)
         }
     }
 
-    auto version = State::Instance().ffxUpscalerVersionNames[Config::Instance()->FfxUpscalerIndex.value_or_default()];
+    auto& versionNames =
+        _customUpscaler != nullptr ? _customUpscaler->versions.names : State::Instance().ffxUpscalerVersionNames;
+    auto& upscalerIndex =
+        Config::Instance()->FfxUpscalerIndexFor(_customUpscaler != nullptr ? _customUpscaler->name : "");
+    auto version = versionNames[upscalerIndex.value_or_default()];
     _name = "FSR";
     parse_version(version);
 
@@ -449,7 +482,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
         m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
         m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FVELOCITYFACTOR;
         m_upscalerKeyValueConfig.ptr = &_velocity;
-        auto result = FfxApiProxy::VULKAN_Configure()(&_context, &m_upscalerKeyValueConfig.header);
+        auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Configure : FfxApiProxy::VULKAN_Configure())(&_context, &m_upscalerKeyValueConfig.header);
 
         if (result != FFX_API_RETURN_OK)
             LOG_WARN("Velocity configure result: {}", (UINT) result);
@@ -464,7 +497,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FREACTIVENESSSCALE;
             m_upscalerKeyValueConfig.ptr = &_reactiveScale;
-            auto result = FfxApiProxy::VULKAN_Configure()(&_context, &m_upscalerKeyValueConfig.header);
+            auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Configure : FfxApiProxy::VULKAN_Configure())(&_context, &m_upscalerKeyValueConfig.header);
 
             if (result != FFX_API_RETURN_OK)
                 LOG_WARN("Reactive Scale configure result: {}", (UINT) result);
@@ -477,7 +510,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FSHADINGCHANGESCALE;
             m_upscalerKeyValueConfig.ptr = &_shadingScale;
-            auto result = FfxApiProxy::VULKAN_Configure()(&_context, &m_upscalerKeyValueConfig.header);
+            auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Configure : FfxApiProxy::VULKAN_Configure())(&_context, &m_upscalerKeyValueConfig.header);
 
             if (result != FFX_API_RETURN_OK)
                 LOG_WARN("Shading Scale configure result: {}", (UINT) result);
@@ -490,7 +523,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FACCUMULATIONADDEDPERFRAME;
             m_upscalerKeyValueConfig.ptr = &_accAddPerFrame;
-            auto result = FfxApiProxy::VULKAN_Configure()(&_context, &m_upscalerKeyValueConfig.header);
+            auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Configure : FfxApiProxy::VULKAN_Configure())(&_context, &m_upscalerKeyValueConfig.header);
 
             if (result != FFX_API_RETURN_OK)
                 LOG_WARN("Acc. Add Per Frame configure result: {}", (UINT) result);
@@ -503,7 +536,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
             m_upscalerKeyValueConfig.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
             m_upscalerKeyValueConfig.key = FFX_API_CONFIGURE_UPSCALE_KEY_FMINDISOCCLUSIONACCUMULATION;
             m_upscalerKeyValueConfig.ptr = &_minDisOccAcc;
-            auto result = FfxApiProxy::VULKAN_Configure()(&_context, &m_upscalerKeyValueConfig.header);
+            auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Configure : FfxApiProxy::VULKAN_Configure())(&_context, &m_upscalerKeyValueConfig.header);
 
             if (result != FFX_API_RETURN_OK)
                 LOG_WARN("Minimum Disocclusion Acc. configure result: {}", (UINT) result);
@@ -535,7 +568,7 @@ bool FFXFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Param
     }
 
     LOG_DEBUG("Dispatch!!");
-    auto result = FfxApiProxy::VULKAN_Dispatch()(&_context, &params.header);
+    auto result = (_customUpscaler != nullptr ? _customUpscaler->module.Dispatch : FfxApiProxy::VULKAN_Dispatch())(&_context, &params.header);
 
     if (result != FFX_API_RETURN_OK)
     {

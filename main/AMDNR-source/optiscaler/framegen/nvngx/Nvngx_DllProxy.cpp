@@ -1,5 +1,91 @@
 #include "pch.h"
 #include "Nvngx_DllProxy.h"
+#include <misc/CustomProviders.h>
+
+void Nvngx_DllProxy::QueryReportedParameters()
+{
+    auto populate = _DLSSG_D3D12_PopulateParameters_Impl != nullptr
+                        ? _DLSSG_D3D12_PopulateParameters_Impl
+                        : (PFN_D3D12_PopulateParameters_Impl) _DLSSG_VULKAN_PopulateParameters_Impl;
+    NVNGX_Parameters params(API::DX12, false);
+
+    if (populate == nullptr || populate(&params) != NVSDK_NGX_Result_Success)
+        return;
+
+    int countMax = 0;
+    if (params.Get("DLSSG.MultiFrameCountMax", &countMax) == NVSDK_NGX_Result_Success && countMax > 0)
+        reportedMaxFakeFrames = countMax;
+
+    params.Get("FrameGeneration.Available", &reportedAvailable);
+
+    if (params.Get("FrameInterpolation.GhostbusterVersionMajor", &antighostingVersion.major) ==
+        NVSDK_NGX_Result_Success)
+    {
+        params.Get("FrameInterpolation.GhostbusterVersionMinor", &antighostingVersion.minor);
+    }
+}
+
+void Nvngx_DllProxy::LoadFromCustomExports(const CustomProviders::Exports& exports)
+{
+    dll = exports.dll;
+
+    _DLSSG_D3D12_Init = (PFN_D3D12_Init) exports("NVSDK_NGX_D3D12_Init");
+    _DLSSG_D3D12_Init_Ext = (PFN_D3D12_Init_Ext) exports("NVSDK_NGX_D3D12_Init_Ext");
+    _DLSSG_D3D12_Shutdown = (PFN_D3D12_Shutdown) exports("NVSDK_NGX_D3D12_Shutdown");
+    _DLSSG_D3D12_Shutdown1 = (PFN_D3D12_Shutdown1) exports("NVSDK_NGX_D3D12_Shutdown1");
+    _DLSSG_D3D12_GetScratchBufferSize =
+        (PFN_D3D12_GetScratchBufferSize) exports("NVSDK_NGX_D3D12_GetScratchBufferSize");
+    _DLSSG_D3D12_CreateFeature = (PFN_D3D12_CreateFeature) exports("NVSDK_NGX_D3D12_CreateFeature");
+    _DLSSG_D3D12_ReleaseFeature = (PFN_D3D12_ReleaseFeature) exports("NVSDK_NGX_D3D12_ReleaseFeature");
+    _DLSSG_D3D12_GetFeatureRequirements =
+        (PFN_D3D12_GetFeatureRequirements) exports("NVSDK_NGX_D3D12_GetFeatureRequirements");
+    _DLSSG_D3D12_EvaluateFeature = (PFN_D3D12_EvaluateFeature) exports("NVSDK_NGX_D3D12_EvaluateFeature");
+    _DLSSG_D3D12_PopulateParameters_Impl =
+        (PFN_D3D12_PopulateParameters_Impl) exports("NVSDK_NGX_D3D12_PopulateParameters_Impl");
+
+    _DLSSG_VULKAN_Init = (PFN_VULKAN_Init) exports("NVSDK_NGX_VULKAN_Init");
+    _DLSSG_VULKAN_Init_Ext = (PFN_VULKAN_Init_Ext) exports("NVSDK_NGX_VULKAN_Init_Ext");
+    _DLSSG_VULKAN_Init_Ext2 = (PFN_VULKAN_Init_Ext2) exports("NVSDK_NGX_VULKAN_Init_Ext2");
+    _DLSSG_VULKAN_Shutdown = (PFN_VULKAN_Shutdown) exports("NVSDK_NGX_VULKAN_Shutdown");
+    _DLSSG_VULKAN_Shutdown1 = (PFN_VULKAN_Shutdown1) exports("NVSDK_NGX_VULKAN_Shutdown1");
+    _DLSSG_VULKAN_GetScratchBufferSize =
+        (PFN_VULKAN_GetScratchBufferSize) exports("NVSDK_NGX_VULKAN_GetScratchBufferSize");
+    _DLSSG_VULKAN_CreateFeature = (PFN_VULKAN_CreateFeature) exports("NVSDK_NGX_VULKAN_CreateFeature");
+    _DLSSG_VULKAN_CreateFeature1 = (PFN_VULKAN_CreateFeature1) exports("NVSDK_NGX_VULKAN_CreateFeature1");
+    _DLSSG_VULKAN_ReleaseFeature = (PFN_VULKAN_ReleaseFeature) exports("NVSDK_NGX_VULKAN_ReleaseFeature");
+    _DLSSG_VULKAN_GetFeatureRequirements =
+        (PFN_VULKAN_GetFeatureRequirements) exports("NVSDK_NGX_VULKAN_GetFeatureRequirements");
+    _DLSSG_VULKAN_EvaluateFeature = (PFN_VULKAN_EvaluateFeature) exports("NVSDK_NGX_VULKAN_EvaluateFeature");
+    _DLSSG_VULKAN_PopulateParameters_Impl =
+        (PFN_VULKAN_PopulateParameters_Impl) exports("NVSDK_NGX_VULKAN_PopulateParameters_Impl");
+}
+
+void Nvngx_DllProxy::ClearExports()
+{
+    _DLSSG_D3D12_Init = nullptr;
+    _DLSSG_D3D12_Init_Ext = nullptr;
+    _DLSSG_D3D12_Shutdown = nullptr;
+    _DLSSG_D3D12_Shutdown1 = nullptr;
+    _DLSSG_D3D12_GetScratchBufferSize = nullptr;
+    _DLSSG_D3D12_CreateFeature = nullptr;
+    _DLSSG_D3D12_ReleaseFeature = nullptr;
+    _DLSSG_D3D12_GetFeatureRequirements = nullptr;
+    _DLSSG_D3D12_EvaluateFeature = nullptr;
+    _DLSSG_D3D12_PopulateParameters_Impl = nullptr;
+
+    _DLSSG_VULKAN_Init = nullptr;
+    _DLSSG_VULKAN_Init_Ext = nullptr;
+    _DLSSG_VULKAN_Init_Ext2 = nullptr;
+    _DLSSG_VULKAN_Shutdown = nullptr;
+    _DLSSG_VULKAN_Shutdown1 = nullptr;
+    _DLSSG_VULKAN_GetScratchBufferSize = nullptr;
+    _DLSSG_VULKAN_CreateFeature = nullptr;
+    _DLSSG_VULKAN_CreateFeature1 = nullptr;
+    _DLSSG_VULKAN_ReleaseFeature = nullptr;
+    _DLSSG_VULKAN_GetFeatureRequirements = nullptr;
+    _DLSSG_VULKAN_EvaluateFeature = nullptr;
+    _DLSSG_VULKAN_PopulateParameters_Impl = nullptr;
+}
 
 NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,
                                             ID3D12Device* InDevice, const NVSDK_NGX_FeatureCommonInfo* InFeatureInfo,

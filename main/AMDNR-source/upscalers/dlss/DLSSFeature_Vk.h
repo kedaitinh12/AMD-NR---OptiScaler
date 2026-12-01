@@ -7,6 +7,11 @@
 class DLSSFeatureVk : public DLSSFeature, public IFeature_Vk
 {
   private:
+    CustomNgxModule* _custom = nullptr;
+    PFN_VULKAN_CreateFeature CreateFeature() const;
+    PFN_VULKAN_EvaluateFeature EvaluateFeature() const;
+    PFN_VULKAN_ReleaseFeature ReleaseFeature() const;
+
   protected:
     // From IFeature_Vk
     bool InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter* InParameters) override;
@@ -19,6 +24,6 @@ class DLSSFeatureVk : public DLSSFeature, public IFeature_Vk
 
     bool IsWithDx12() override { return false; }
 
-    DLSSFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters);
+    DLSSFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters, const std::string& customUpscaler = "");
     ~DLSSFeatureVk();
 };

@@ -2,6 +2,11 @@
 #include "IFGNvngx.h"
 #include <proxies/NVNGX_Proxy.h>
 
+namespace CustomProviders
+{
+struct Exports;
+}
+
 class Nvngx_DllProxy : public IFGNvngx
 {
   private:
@@ -34,7 +39,19 @@ class Nvngx_DllProxy : public IFGNvngx
     PFN_VULKAN_EvaluateFeature _DLSSG_VULKAN_EvaluateFeature = nullptr;
     PFN_VULKAN_PopulateParameters_Impl _DLSSG_VULKAN_PopulateParameters_Impl = nullptr;
 
+    // What PopulateParameters reports before init
+    int reportedMaxFakeFrames = 0;
+    int reportedAvailable = 1;
+    feature_version antighostingVersion {};
+
     virtual void LoadLibraries() = 0;
+
+    // Fills reportedMaxFakeFrames, reportedAvailable and antighostingVersion from PopulateParameters
+    void QueryReportedParameters();
+
+    // Loads exports from a CustomProviders::Exports (folder dll or plugin getProc resolver)
+    void LoadFromCustomExports(const CustomProviders::Exports& exports);
+    void ClearExports();
 
   public:
     Nvngx_DllProxy() = default;
@@ -49,6 +66,9 @@ class Nvngx_DllProxy : public IFGNvngx
 
     bool isDx12Available() override final { return _DLSSG_D3D12_Init != nullptr; };
     bool isVulkanAvailable() override final { return _DLSSG_VULKAN_Init != nullptr; };
+
+    feature_version extraVersion() override { return antighostingVersion; }
+    bool supportsDispatchFlags() override { return antighostingVersion.major != 0 || antighostingVersion.minor != 0; }
 
     // D3D12
     NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,

@@ -3,10 +3,26 @@
 #include <Logger.h>
 
 #include "DLSSFeature_Vk.h"
+#include <imgui/ImGuiNotify.hpp>
+
+PFN_VULKAN_CreateFeature DLSSFeatureVk::CreateFeature() const
+{
+    return _custom != nullptr ? _custom->module.VULKAN_CreateFeature : CreateFeature();
+}
+
+PFN_VULKAN_EvaluateFeature DLSSFeatureVk::EvaluateFeature() const
+{
+    return _custom != nullptr ? _custom->module.VULKAN_EvaluateFeature : EvaluateFeature();
+}
+
+PFN_VULKAN_ReleaseFeature DLSSFeatureVk::ReleaseFeature() const
+{
+    return _custom != nullptr ? _custom->module.VULKAN_ReleaseFeature : ReleaseFeature();
+}
 
 bool DLSSFeatureVk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter* InParameters)
 {
-    if (NVNGXProxy::NVNGXModule() == nullptr)
+    if (_custom == nullptr && NVNGXProxy::NVNGXModule() == nullptr)
     {
         LOG_ERROR("nvngx.dll not loaded!");
 
@@ -22,7 +38,7 @@ bool DLSSFeatureVk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter*
         if (!_dlssInitedVk)
         {
 
-            _dlssInitedVk = NVNGXProxy::InitVulkan(Instance, PhysicalDevice, Device, GIPA, GDPA);
+            _dlssInitedVk = _custom != nullptr ? NVNGXProxy::InitCustomVulkan(*_custom, Instance, PhysicalDevice, Device, GIPA, GDPA) : NVNGXProxy::InitVulkan(Instance, PhysicalDevice, Device, GIPA, GDPA);
 
             if (!_dlssInitedVk)
                 return false;
@@ -31,8 +47,8 @@ bool DLSSFeatureVk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter*
                 (NVNGXProxy::VULKAN_Init_ProjectID() != nullptr || NVNGXProxy::VULKAN_Init_Ext() != nullptr) &&
                 (NVNGXProxy::VULKAN_Shutdown() != nullptr || NVNGXProxy::VULKAN_Shutdown1() != nullptr) &&
                 (NVNGXProxy::VULKAN_GetParameters() != nullptr || NVNGXProxy::VULKAN_AllocateParameters() != nullptr) &&
-                NVNGXProxy::VULKAN_DestroyParameters() != nullptr && NVNGXProxy::VULKAN_CreateFeature() != nullptr &&
-                NVNGXProxy::VULKAN_ReleaseFeature() != nullptr && NVNGXProxy::VULKAN_EvaluateFeature() != nullptr;
+                NVNGXProxy::VULKAN_DestroyParameters() != nullptr && CreateFeature() != nullptr &&
+                ReleaseFeature() != nullptr && EvaluateFeature() != nullptr;
 
             // delay between init and create feature
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -40,12 +56,12 @@ bool DLSSFeatureVk::InitInternal(VkCommandBuffer InCmdList, NVSDK_NGX_Parameter*
 
         LOG_INFO("Creating DLSS feature");
 
-        if (NVNGXProxy::VULKAN_CreateFeature() != nullptr)
+        if (CreateFeature() != nullptr)
         {
             ProcessInitParams(InParameters);
 
             _p_dlssHandle = &_dlssHandle;
-            nvResult = NVNGXProxy::VULKAN_CreateFeature()(InCmdList, NVSDK_NGX_Feature_SuperSampling, InParameters,
+            nvResult = CreateFeature()(InCmdList, NVSDK_NGX_Feature_SuperSampling, InParameters,
                                                           &_p_dlssHandle);
 
             if (nvResult != NVSDK_NGX_Result_Success)
@@ -79,12 +95,12 @@ bool DLSSFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
         return false;
     }
 
-    if (NVNGXProxy::VULKAN_EvaluateFeature() != nullptr)
+    if (EvaluateFeature() != nullptr)
     {
         ProcessEvaluateParams(InParameters);
 
         NVSDK_NGX_Result nvResult =
-            NVNGXProxy::VULKAN_EvaluateFeature()(InCmdBuffer, _p_dlssHandle, InParameters, NULL);
+            EvaluateFeature()(InCmdBuffer, _p_dlssHandle, InParameters, NULL);
 
         if (nvResult != NVSDK_NGX_Result_Success)
         {
@@ -101,9 +117,22 @@ bool DLSSFeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
     return true;
 }
 
-DLSSFeatureVk::DLSSFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters)
+DLSSFeatureVk::DLSSFeatureVk(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters,
+                             const std::string& customUpscaler)
     : IFeature(InHandleId, InParameters), IFeature_Vk(InHandleId, InParameters), DLSSFeature(InHandleId, InParameters)
 {
+    if (!customUpscaler.empty())
+    {
+        _custom = NVNGXProxy::LoadCustom(customUpscaler, API::Vulkan);
+        _moduleLoaded = _custom != nullptr;
+
+        if (!_moduleLoaded)
+            ImGui::InsertNotification(
+                { ImGuiToastType::Error, 10000, "Can't load custom upscaler %s", customUpscaler.c_str() });
+
+        return;
+    }
+
     if (NVNGXProxy::NVNGXModule() == nullptr)
     {
         LOG_INFO("nvngx.dll not loaded, now loading");
@@ -118,6 +147,6 @@ DLSSFeatureVk::~DLSSFeatureVk()
     if (State::Instance().isShuttingDown)
         return;
 
-    if (NVNGXProxy::VULKAN_ReleaseFeature() != nullptr && _p_dlssHandle != nullptr)
-        NVNGXProxy::VULKAN_ReleaseFeature()(_p_dlssHandle);
+    if (ReleaseFeature() != nullptr && _p_dlssHandle != nullptr)
+        ReleaseFeature()(_p_dlssHandle);
 }

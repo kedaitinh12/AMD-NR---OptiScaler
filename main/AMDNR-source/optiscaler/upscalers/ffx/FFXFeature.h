@@ -4,6 +4,8 @@
 
 #include <upscalers/IFeature.h>
 
+struct CustomFfxModule;
+
 class FFXFeature : public virtual IFeature
 {
   private:
@@ -22,8 +24,8 @@ class FFXFeature : public virtual IFeature
 
     double GetDeltaTime();
 
-    void QueryVersionsDx12(ID3D12Device* device);
-    void QueryVersionsVulkan();
+    bool QueryVersionsDx12(ID3D12Device* device, CustomFfxModule* custom = nullptr);
+    bool QueryVersionsVulkan(CustomFfxModule* custom = nullptr);
 
     void InitFlags();
 

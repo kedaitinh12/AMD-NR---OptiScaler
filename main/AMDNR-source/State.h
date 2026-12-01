@@ -58,6 +58,7 @@ enum class FGNvngxReplacement : uint32_t
     Arturs,
     FFX,
     Combo,
+    Custom, // State::fgNvngxCustom folder in custom/<name>/dlssg or registered by a plugin
 };
 
 enum class WorkingMode : uint32_t
@@ -142,6 +143,10 @@ class State
     std::string fgNote; // why the FG output differs from the ini (native XeSS FG present), shown in the Frame Gen tab
     // This should be set to a non-None value only if all other requirements are met and nvngx can be used
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
+    std::string fgNvngxCustom;
+    std::string activeFgNvngxCustom;
+    // Config::FSRFGProvider FSR FG was started with, applied after a restart
+    std::string activeFsrFgProvider;
 
     // Streamline FG inputs
     Sl_Inputs_Dx12 slFGInputs = {};
@@ -297,6 +302,11 @@ class State
     std::vector<std::string> detectedQuirks {};
 
     // FFX
+    struct FfxVersionList
+    {
+        std::vector<const char*> names {};
+        std::vector<uint64_t> ids {};
+    };
     std::vector<const char*> ffxUpscalerVersionNames {};
     std::vector<uint64_t> ffxUpscalerVersionIds {};
     std::vector<const char*> ffxFGVersionNames {};

@@ -23,6 +23,7 @@ class IFGNvngx
     virtual bool isDx12Available() = 0;
     virtual bool isVulkanAvailable() = 0;
     virtual feature_version extraVersion() { return {}; }; // extra version the provider may want to report
+    virtual bool supportsDispatchFlags() { return false; }
 
     // D3D12
     virtual NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,

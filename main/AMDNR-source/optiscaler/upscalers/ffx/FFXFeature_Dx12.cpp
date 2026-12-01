@@ -5,6 +5,7 @@
 #include <dlssnr/amd/AmdBridge.h>
 #include <proxies/FfxApi_Proxy.h>
 #include "FFXFeature_Dx12.h"
+#include <imgui/ImGuiNotify.hpp>
 #include "MathUtils.h"
 
 using namespace OptiMath;
@@ -15,18 +16,32 @@ NVSDK_NGX_Parameter* FFXFeatureDx12::SetParameters(NVSDK_NGX_Parameter* InParame
     return InParameters;
 }
 
-FFXFeatureDx12::FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters)
+FFXFeatureDx12::FFXFeatureDx12(unsigned int InHandleId, NVSDK_NGX_Parameter* InParameters,
+                               const std::string& customUpscaler)
     : FFXFeature(InHandleId, InParameters), IFeature_Dx12(InHandleId, InParameters),
       IFeature(InHandleId, SetParameters(InParameters))
 {
-    FfxApiProxy::InitFfxDx12();
+    if (customUpscaler.empty())
+    {
+        FfxApiProxy::InitFfxDx12();
+        _moduleLoaded = FfxApiProxy::IsSRReady();
 
-    _moduleLoaded = FfxApiProxy::IsSRReady();
-
-    if (_moduleLoaded)
-        LOG_INFO("amd_fidelityfx_dx12.dll methods loaded!");
+        if (_moduleLoaded)
+            LOG_INFO("amd_fidelityfx_dx12.dll methods loaded!");
+        else
+            LOG_ERROR("can't load amd_fidelityfx_dx12.dll methods!");
+    }
     else
-        LOG_ERROR("can't load amd_fidelityfx_dx12.dll methods!");
+    {
+        _customUpscaler = FfxApiProxy::LoadCustomUpscalerDx12(customUpscaler);
+        _moduleLoaded = _customUpscaler != nullptr;
+
+        if (!_moduleLoaded)
+        {
+            ImGui::InsertNotification(
+                { ImGuiToastType::Error, 10000, "Can't load custom upscaler %s", customUpscaler.c_str() });
+        }
+    }
 }
 
 bool FFXFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
@@ -896,8 +911,17 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 
         LOG_INFO("[CREATE] FFX QueryVersions, device {:X}", (size_t) Device);
-        QueryVersionsDx12(Device);
-        LOG_INFO("[CREATE] FFX QueryVersions done: {} versions", State::Instance().ffxUpscalerVersionIds.size());
+        auto& versionIds =
+            _customUpscaler != nullptr ? _customUpscaler->versions.ids : State::Instance().ffxUpscalerVersionIds;
+        auto& versionNames =
+            _customUpscaler != nullptr ? _customUpscaler->versions.names : State::Instance().ffxUpscalerVersionNames;
+
+        if (!QueryVersionsDx12(Device, _customUpscaler) || versionIds.empty())
+        {
+            LOG_ERROR("FFX QueryVersions failed or returned no versions");
+            return false;
+        }
+        LOG_INFO("[CREATE] FFX QueryVersions done: {} versions", versionIds.size());
 
         InitFlags();
 
@@ -907,14 +931,15 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
 
         _contextDesc.header.pNext = &backendDesc.header;
 
-        if (Config::Instance()->FfxUpscalerIndex.value_or_default() < 0 ||
-            Config::Instance()->FfxUpscalerIndex.value_or_default() >= State::Instance().ffxUpscalerVersionIds.size())
-            Config::Instance()->FfxUpscalerIndex.set_volatile_value(0);
+        auto& upscalerIndex =
+            Config::Instance()->FfxUpscalerIndexFor(_customUpscaler != nullptr ? _customUpscaler->name : "");
+
+        if (upscalerIndex.value_or_default() < 0 || upscalerIndex.value_or_default() >= versionIds.size())
+            upscalerIndex.set_volatile_value(0);
 
         ffxOverrideVersion override = { 0 };
         override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-        override.versionId =
-            State::Instance().ffxUpscalerVersionIds[Config::Instance()->FfxUpscalerIndex.value_or_default()];
+        override.versionId = versionIds[upscalerIndex.value_or_default()];
         backendDesc.header.pNext = &override.header;
 
         LOG_DEBUG("_createContext!");
@@ -922,9 +947,11 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
         {
             ScopedSkipHeapCapture skipHeapCapture {};
 
-            LOG_INFO("[CREATE] FFX CreateContext, version index {}",
-                     Config::Instance()->FfxUpscalerIndex.value_or_default());
-            auto ret = FfxApiProxy::D3D12_CreateContext(&_context, &_contextDesc.header, NULL);
+            LOG_INFO("[CREATE] FFX CreateContext, version index {}", upscalerIndex.value_or_default());
+            auto ret =
+                _customUpscaler != nullptr
+                    ? FfxApiProxy::D3D12_CreateContext(&_customUpscaler->module, &_context, &_contextDesc.header, NULL)
+                    : FfxApiProxy::D3D12_CreateContext(&_context, &_contextDesc.header, NULL);
             LOG_INFO("[CREATE] FFX CreateContext returned {}", FfxApiProxy::ReturnCodeToString(ret));
 
             if (ret != FFX_API_RETURN_OK)
@@ -934,8 +961,7 @@ bool FFXFeatureDx12::InitFFX(const NVSDK_NGX_Parameter* InParameters)
             }
         }
 
-        auto version =
-            State::Instance().ffxUpscalerVersionNames[Config::Instance()->FfxUpscalerIndex.value_or_default()];
+        auto version = versionNames[upscalerIndex.value_or_default()];
         _name = "FSR";
         parse_version(version);
     }
