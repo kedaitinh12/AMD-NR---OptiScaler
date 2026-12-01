@@ -3,6 +3,7 @@ name: Build AMD-NR OptiScaler
 # Repo này chỉ chứa phần AMD-NR (main/AMDNR-source), thiếu external/ và các thư mục nền.
 # Workflow lấy nền từ wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass ở một commit cố định
 # (kèm submodule external/), phủ AMD-NR lên rồi mới build.
+# Mặc định 7492b0c (07/09/2026): commit khớp nhiều file AMD-NR nhất (182 file trùng hash).
 #
 # push / pull_request tạm tắt cho tới khi build xanh ổn định.
 
@@ -21,7 +22,7 @@ on:
       base_ref:
         description: 'Commit nền của wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass (SHA, tag hoặc branch)'
         required: false
-        default: 'a8a7a950c9fc1fe553a28bc607149a1178fe1a95'
+        default: '7492b0c4952608f99778e5e392f98e29696e7f84'
         type: string
 
 concurrency:
@@ -33,7 +34,7 @@ permissions:
 
 env:
   BASE_REPO: wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass
-  BASE_REF: ${{ inputs.base_ref || 'a8a7a950c9fc1fe553a28bc607149a1178fe1a95' }}
+  BASE_REF: ${{ inputs.base_ref || '7492b0c4952608f99778e5e392f98e29696e7f84' }}
   BUILD_CONFIGURATION: ${{ inputs.configuration || 'Release' }}
   BUILD_PLATFORM: x64
 
